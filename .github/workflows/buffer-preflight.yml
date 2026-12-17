@@ -1,0 +1,67 @@
+name: Otomatisinaje - tes Buffer tanpa tayang
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Periksa video uji
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s videos/36_RekapData.mp4
+          sha256sum videos/36_RekapData.mp4
+      - name: Periksa akun Buffer lain (baca saja)
+        env:
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          BUFFER_ORGANIZATION_ID: ${{ vars.BUFFER_ORGANIZATION_ID }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request
+
+          token = os.environ.get("BUFFER_API_KEY", "").strip()
+          org = os.environ.get("BUFFER_ORGANIZATION_ID", "").strip()
+          if not token or not org:
+              raise SystemExit("Tambahkan secret BUFFER_API_KEY dan variable BUFFER_ORGANIZATION_ID milik akun Buffer khusus @otomatisinaje.")
+
+          def query(text):
+              req = urllib.request.Request(
+                  "https://api.buffer.com",
+                  data=json.dumps({"query": text}).encode(),
+                  headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=25) as response:
+                      result = json.load(response)
+              except (OSError, ValueError):
+                  raise SystemExit("Koneksi Buffer gagal. Cek API key dan akses akun.") from None
+              if result.get("errors") or not isinstance(result.get("data"), dict):
+                  raise SystemExit("Query Buffer gagal. Cek akses API dan konfigurasi akun.")
+              return result["data"]
+
+          account = query("query { account { organizations { id } } }")["account"]
+          if not account or not any(o["id"] == org for o in account["organizations"]):
+              raise SystemExit("Organization ID tidak cocok dengan akun Buffer yang digunakan.")
+
+          channels = query("query { channels(input: { organizationId: "
+                           + json.dumps(org) + " }) { id name service } }")["channels"]
+          required = {"youtube", "instagram", "tiktok"}
+          counts = {service: 0 for service in required}
+          for ch in channels:
+              target = re.sub(r"[^a-z0-9]", "", (ch.get("name") or "").lower())
+              service = (ch.get("service") or "").lower()
+              if target in {"otomatisinaje", "otomatisinaja"} and service in required:
+                  counts[service] += 1
+          for service in sorted(required):
+              print(f"{service}: {counts[service]} channel yang cocok")
+          if any(count != 1 for count in counts.values()):
+              raise SystemExit("Pastikan tepat satu akun @otomatisinaje per platform. Jika nama tampilan berbeda, verifikasi Channel ID sebelum mengubah kecocokan.")
+          print("Ketiga channel lolos pengecekan. Tidak ada video diunggah atau post dijadwalkan.")
+          PY
